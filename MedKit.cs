@@ -188,6 +188,7 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
             return;
 
         SpawnAuraParticle(ownerPawn);
+        SendMessage(owner, Settings.SelfUseMessage);
 
         // Five one-second pulses: other players +6 HP, aura owner +3 HP.
         for (var tick = 1; tick <= 5; tick++)
