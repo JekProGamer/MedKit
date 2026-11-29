@@ -3,8 +3,6 @@ using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Admin;
 using CounterStrikeSharp.API.Modules.Utils;
 using System.Drawing;
-using CounterStrikeSharp.API.Modules.Commands;
-using Microsoft.Extensions.Logging;
 
 namespace MedKit;
 
@@ -12,24 +10,23 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
 {
     public MedKitConfig Config { get; set; } = null!;
 
-    public void OnConfigParsed(MedKitConfig config)
-    {
-        Config = config;
-    }
     private const string HealthshotName = "weapon_healthshot";
-    private const int HealTargetHealth = 100;
-    private const float AimStartHeight = 64.0f;
-    private MedKitConfig Settings => Config;
+    private const int MaxHealth = 100;
+    private const float DefaultAuraRadius = 40.0f; // Approximately one metre in Source units.
 
     private readonly Dictionary<ulong, List<DateTime>> _healAttempts = new();
     private readonly Dictionary<ulong, DateTime> _healCooldowns = new();
     private readonly Dictionary<ulong, (int Count, DateTime CooldownUntil)> _hintMessageLimits = new();
     private readonly HashSet<ulong> _pendingHealthshotRestoreChecks = new();
 
+    private MedKitConfig Settings => Config;
+
     public override string ModuleName => "MedKit";
-    public override string ModuleVersion => "0.9.18";
+    public override string ModuleVersion => "1.0.0";
     public override string ModuleAuthor => "RezTop";
-    public override string ModuleDescription => "Team-only healthshot medkit for Deathmatch";
+    public override string ModuleDescription => "Green healing aura for all nearby players";
+
+    public void OnConfigParsed(MedKitConfig config) => Config = config;
 
     public override void Load(bool hotReload)
     {
@@ -39,7 +36,7 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
         RegisterEventHandler<EventItemPickup>(OnHealthshotPickup);
         RegisterEventHandler<EventItemEquip>(OnHealthshotEquip);
 
-        Logger.LogInformation("MedKit loaded. Team-heal input listener registered. Admin test command: !medkit");
+        Logger.LogInformation("MedKit 1.0.0 loaded. Healthshot activates a 5-second healing aura.");
     }
 
     private void OnServerPrecacheResources(ResourceManifest manifest)
@@ -56,7 +53,6 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
             PrintMedKitHint(player);
             ScheduleHealthshotLimit(player);
         }
-
         return HookResult.Continue;
     }
 
@@ -68,59 +64,50 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
             PrintMedKitHint(player);
             ScheduleHealthshotLimit(player);
         }
-
         return HookResult.Continue;
     }
 
-    private static bool IsHealthshotItem(string item)
-    {
-        return !string.IsNullOrWhiteSpace(item) &&
-               item.Contains("healthshot", StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsHealthshotItem(string item) =>
+        !string.IsNullOrWhiteSpace(item) && item.Contains("healthshot", StringComparison.OrdinalIgnoreCase);
 
     private static List<CBasePlayerWeapon> GetHealthshots(CCSPlayerPawn pawn)
     {
-        var healthshots = new List<CBasePlayerWeapon>();
+        var result = new List<CBasePlayerWeapon>();
         if (!pawn.IsValid)
-            return healthshots;
+            return result;
 
-        var activeWeapon = pawn.WeaponServices?.ActiveWeapon.Value;
-        if (activeWeapon != null && activeWeapon.IsValid &&
-            string.Equals(activeWeapon.DesignerName, HealthshotName, StringComparison.OrdinalIgnoreCase))
-            healthshots.Add(activeWeapon);
+        var active = pawn.WeaponServices?.ActiveWeapon.Value;
+        if (active != null && active.IsValid &&
+            string.Equals(active.DesignerName, HealthshotName, StringComparison.OrdinalIgnoreCase))
+            result.Add(active);
 
         var weapons = pawn.WeaponServices?.MyWeapons;
         if (weapons == null)
-            return healthshots;
+            return result;
 
-        foreach (var weaponHandle in weapons)
+        foreach (var handle in weapons)
         {
-            var weapon = weaponHandle?.Value;
+            var weapon = handle?.Value;
             if (weapon == null || !weapon.IsValid ||
                 !string.Equals(weapon.DesignerName, HealthshotName, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            // The active weapon is also normally present in MyWeapons.
-            if (activeWeapon != null && activeWeapon.IsValid &&
-                weapon.EntityHandle.Raw == activeWeapon.EntityHandle.Raw)
+            if (active != null && active.IsValid && weapon.EntityHandle.Raw == active.EntityHandle.Raw)
                 continue;
 
-            healthshots.Add(weapon);
+            result.Add(weapon);
         }
-
-        return healthshots;
+        return result;
     }
 
     private static bool HasHealthshot(CCSPlayerPawn pawn) => GetHealthshots(pawn).Count > 0;
 
     private static void EnforceOneHealthshot(CCSPlayerPawn pawn)
     {
-        var healthshots = GetHealthshots(pawn);
-        for (var i = 1; i < healthshots.Count; i++)
-        {
-            if (healthshots[i].IsValid)
-                healthshots[i].Remove();
-        }
+        var shots = GetHealthshots(pawn);
+        for (var i = 1; i < shots.Count; i++)
+            if (shots[i].IsValid)
+                shots[i].Remove();
     }
 
     private void OnMedKitCommand(CCSPlayerController? player)
@@ -141,14 +128,10 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
         }
 
         var pawn = player.PlayerPawn.Value;
-        if (pawn == null || !pawn.IsValid)
+        if (pawn == null || !pawn.IsValid || HasHealthshot(pawn))
             return;
 
-        if (HasHealthshot(pawn))
-            return;
-
-        var item = player.GiveNamedItem(HealthshotName);
-        if (item == nint.Zero)
+        if (player.GiveNamedItem(HealthshotName) == nint.Zero)
         {
             SendMessage(player, Settings.GiveFailedMessage);
             return;
@@ -162,30 +145,24 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
 
     private void OnPlayerButtonsChanged(CCSPlayerController player, PlayerButtons pressed, PlayerButtons released)
     {
-        if (!player.IsValid)
-            return;
-
-        if (!player.PawnIsAlive || (pressed & PlayerButtons.Attack) == 0)
+        if (!player.IsValid || !player.PawnIsAlive || (pressed & PlayerButtons.Attack) == 0)
             return;
 
         var pawn = player.PlayerPawn.Value;
-        if (pawn == null || !pawn.IsValid)
-            return;
-
-        var activeWeapon = pawn.WeaponServices?.ActiveWeapon.Value;
-        if (activeWeapon == null || !activeWeapon.IsValid ||
+        var activeWeapon = pawn?.WeaponServices?.ActiveWeapon.Value;
+        if (pawn == null || !pawn.IsValid || activeWeapon == null || !activeWeapon.IsValid ||
             !string.Equals(activeWeapon.DesignerName, HealthshotName, StringComparison.OrdinalIgnoreCase))
             return;
 
-        // Remove the native healthshot immediately so its built-in self-heal
-        // cannot be executed by the weapon after this input callback. For an
-        // invalid target the item is restored once, after the current frame.
+        // Remove the native healthshot before the game can perform its self-heal.
         activeWeapon.Remove();
 
         if (_healCooldowns.TryGetValue(player.SteamID, out var cooldownUntil))
         {
             if (DateTime.UtcNow < cooldownUntil)
             {
+                SendMessage(player, Settings.AntiSpamMessage,
+                    ("COOLDOWN", Settings.AntiSpamCooldownSeconds));
                 RestoreHealthshotAfterBlockedUse(player);
                 return;
             }
@@ -194,91 +171,81 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
             _healAttempts.Remove(player.SteamID);
         }
 
-        var start = pawn.AbsOrigin;
-        if (start == null)
-        {
-            PrintSelfUseHint(player);
-            RestoreHealthshotAfterBlockedUse(player);
-            return;
-        }
-
-        var eyePosition = new Vector(start.X, start.Y, start.Z + AimStartHeight);
-        var trace = Trace.TraceShape(eyePosition, pawn.EyeAngles, pawn);
-        if (!trace.DidHit())
-        {
-            PrintSelfUseHint(player);
-            RestoreHealthshotAfterBlockedUse(player);
-            return;
-        }
-
-        var hitEntity = trace.HitEntity();
-        if (hitEntity == null || !hitEntity.IsValid)
-        {
-            PrintSelfUseHint(player);
-            RestoreHealthshotAfterBlockedUse(player);
-            return;
-        }
-
-        CCSPlayerPawn? targetPawn;
-        try
-        {
-            targetPawn = hitEntity.As<CCSPlayerPawn>();
-        }
-        catch
-        {
-            PrintSelfUseHint(player);
-            RestoreHealthshotAfterBlockedUse(player);
-            return;
-        }
-
-        if (targetPawn == null || !targetPawn.IsValid)
-        {
-            PrintSelfUseHint(player);
-            RestoreHealthshotAfterBlockedUse(player);
-            return;
-        }
-
-        var target = targetPawn.Controller.Value?.As<CCSPlayerController>();
-        if (target == null || !target.IsValid || !target.PawnIsAlive ||
-            target.Slot == player.Slot || target.Team != player.Team)
-        {
-            PrintSelfUseHint(player);
-            RestoreHealthshotAfterBlockedUse(player);
-            return;
-        }
-
         if (RegisterHealAttempt(player))
         {
-            SendMessage(player, Settings.AntiSpamMessage, ("COOLDOWN", Settings.AntiSpamCooldownSeconds));
+            SendMessage(player, Settings.AntiSpamMessage,
+                ("COOLDOWN", Settings.AntiSpamCooldownSeconds));
             RestoreHealthshotAfterBlockedUse(player);
             return;
         }
 
-        var oldHealth = targetPawn.Health;
-        if (oldHealth >= HealTargetHealth)
-        {
-            SendMessage(player, Settings.AlreadyFullHealthMessage);
-            RestoreHealthshotAfterBlockedUse(player);
-            return;
-        }
-
-        // The native healthshot was already removed; successful healing consumes it.
-        var restoredHealth = HealTargetHealth - oldHealth;
-        targetPawn.Health = HealTargetHealth;
-        Utilities.SetStateChanged(targetPawn, "CBaseEntity", "m_iHealth");
-        SpawnHealParticles(targetPawn);
-
-        SendMessage(player, Settings.HealerSuccessMessage,
-            ("HEAL_AMOUNT", restoredHealth), ("OLD_HP", oldHealth), ("NEW_HP", HealTargetHealth));
-        SendMessage(target, Settings.TargetSuccessMessage,
-            ("HEAL_AMOUNT", restoredHealth), ("OLD_HP", oldHealth), ("NEW_HP", HealTargetHealth));
-        Logger.LogInformation("MedKit: {Healer} healed {Target} from {OldHealth} to 100 HP.",
-            player.PlayerName, target.PlayerName, oldHealth);
+        StartHealingAura(player, pawn);
     }
 
-    private void SpawnHealParticles(CCSPlayerPawn targetPawn)
+    private void StartHealingAura(CCSPlayerController owner, CCSPlayerPawn ownerPawn)
     {
-        if (!Settings.ParticleEnabled || !targetPawn.IsValid ||
+        if (!owner.IsValid || !owner.PawnIsAlive || !ownerPawn.IsValid || ownerPawn.AbsOrigin == null)
+            return;
+
+        SpawnAuraParticle(ownerPawn);
+
+        // Five one-second pulses: other players +6 HP, aura owner +3 HP.
+        for (var tick = 1; tick <= 5; tick++)
+        {
+            var currentTick = tick;
+            AddTimer(currentTick, () => ApplyAuraHealing(owner, currentTick));
+        }
+
+        Logger.LogInformation("MedKit: {Player} activated a healing aura for 5 seconds.",
+            owner.PlayerName);
+    }
+
+    private void ApplyAuraHealing(CCSPlayerController owner, int tick)
+    {
+        if (!owner.IsValid || !owner.PawnIsAlive)
+            return;
+
+        var ownerPawn = owner.PlayerPawn.Value;
+        var center = ownerPawn?.AbsOrigin;
+        if (ownerPawn == null || !ownerPawn.IsValid || center == null)
+            return;
+
+        var radius = Math.Clamp(Settings.AuraRadiusUnits, 1.0f, 256.0f);
+        var radiusSquared = radius * radius;
+
+        foreach (var target in Utilities.GetPlayers())
+        {
+            if (target == null || !target.IsValid || !target.PawnIsAlive)
+                continue;
+
+            var targetPawn = target.PlayerPawn.Value;
+            var position = targetPawn?.AbsOrigin;
+            if (targetPawn == null || !targetPawn.IsValid || position == null)
+                continue;
+
+            var dx = position.X - center.X;
+            var dy = position.Y - center.Y;
+            var dz = position.Z - center.Z;
+            if (dx * dx + dy * dy + dz * dz > radiusSquared)
+                continue;
+
+            var amount = target.SteamID == owner.SteamID
+                ? Math.Max(0, Settings.OwnerHealPerSecond)
+                : Math.Max(0, Settings.PlayerHealPerSecond);
+
+            var oldHealth = targetPawn.Health;
+            var newHealth = Math.Min(MaxHealth, oldHealth + amount);
+            if (newHealth <= oldHealth)
+                continue;
+
+            targetPawn.Health = newHealth;
+            Utilities.SetStateChanged(targetPawn, "CBaseEntity", "m_iHealth");
+        }
+    }
+
+    private void SpawnAuraParticle(CCSPlayerPawn ownerPawn)
+    {
+        if (!Settings.ParticleEnabled || !ownerPawn.IsValid ||
             string.IsNullOrWhiteSpace(Settings.ParticleEffect))
             return;
 
@@ -288,52 +255,39 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
             if (particle == null || !particle.IsValid)
                 return;
 
-            particle.EffectName = Settings.ParticleEffect;
-            particle.StartActive = true;
-            particle.Tint = Color.FromArgb(70, 255, 110);
-
-            var origin = targetPawn.AbsOrigin;
+            var origin = ownerPawn.AbsOrigin;
             if (origin == null)
             {
                 particle.Remove();
                 return;
             }
 
-            particle.ControlPointEnts[0] = new CHandle<CBaseEntity>(targetPawn.EntityHandle.Raw);
+            particle.EffectName = Settings.ParticleEffect;
+            particle.StartActive = true;
+            particle.Tint = Color.FromArgb(70, 255, 110);
+            particle.ControlPointEnts[0] = new CHandle<CBaseEntity>(ownerPawn.EntityHandle.Raw);
             particle.Teleport(
                 new Vector(origin.X, origin.Y, origin.Z + Settings.ParticleHeightOffset),
                 null,
                 null);
             particle.DispatchSpawn();
 
-            var duration = Math.Clamp(Settings.ParticleDurationSeconds, 0.1f, 30.0f);
-            var fadeOut = Math.Clamp(Settings.ParticleFadeOutSeconds, 0.1f, 10.0f);
-
-            AddTimer(duration, () =>
+            AddTimer(Math.Clamp(Settings.AuraDurationSeconds, 0.1f, 30.0f) + 0.25f, () =>
             {
-                if (!particle.IsValid)
-                    return;
-
-                particle.AcceptInput("StopPlayEndCap");
-                AddTimer(fadeOut, () =>
-                {
-                    if (particle.IsValid)
-                        particle.Remove();
-                });
+                if (particle.IsValid)
+                    particle.Remove();
             });
         }
         catch (Exception ex)
         {
-            Logger.LogWarning("MedKit: failed to create healing particles: {Error}", ex.Message);
+            Logger.LogWarning("MedKit: failed to create aura particle: {Error}", ex.Message);
         }
     }
 
-    // Returns true when the fifth teammate-use attempt occurs within 3 seconds.
     private bool RegisterHealAttempt(CCSPlayerController player)
     {
         var now = DateTime.UtcNow;
         var steamId = player.SteamID;
-
         if (!_healAttempts.TryGetValue(steamId, out var attempts))
         {
             attempts = new List<DateTime>();
@@ -354,9 +308,6 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
     private void RestoreHealthshotAfterBlockedUse(CCSPlayerController player)
     {
         var steamId = player.SteamID;
-
-        // One pending restore per player. Pickup/equip handlers only clean up
-        // duplicates and never issue another healthshot.
         if (!_pendingHealthshotRestoreChecks.Add(steamId))
             return;
 
@@ -372,26 +323,10 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
                 if (pawn == null || !pawn.IsValid)
                     return;
 
-                // The native game may or may not have restored the removed item.
-                // Grant exactly one replacement only when the inventory is empty.
-                if (!HasHealthshot(pawn))
-                {
-                    var item = player.GiveNamedItem(HealthshotName);
-                    if (item == nint.Zero)
-                    {
-                        Logger.LogWarning(
-                            "MedKit: failed to restore healthshot for {Player} ({SteamId}).",
-                            player.PlayerName, steamId);
-                    }
-                    else
-                    {
-                        Logger.LogInformation(
-                            "MedKit: restored one healthshot for {Player} ({SteamId}) after blocked use.",
-                            player.PlayerName, steamId);
-                    }
-                }
+                if (!HasHealthshot(pawn) && player.GiveNamedItem(HealthshotName) == nint.Zero)
+                    Logger.LogWarning("MedKit: failed to restore healthshot for {Player} ({SteamId}).",
+                        player.PlayerName, steamId);
 
-                // Cleanup checks only remove extras; they never grant items.
                 ScheduleHealthshotLimit(player);
                 AddTimer(2.25f, () => _pendingHealthshotRestoreChecks.Remove(steamId));
                 releaseLockAfterChecks = true;
@@ -406,42 +341,21 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
 
     private void ScheduleHealthshotLimit(CCSPlayerController player)
     {
-        // CS2 can update the weapon inventory after a noticeable delay.
-        // Keep cleanup-only checks running long enough to catch a late native
-        // restoration that arrives after MedKit has granted a replacement.
-        EnforceHealthshotLimitAfterDelay(player, 0.1f);
-        EnforceHealthshotLimitAfterDelay(player, 0.5f);
-        EnforceHealthshotLimitAfterDelay(player, 1.0f);
-        EnforceHealthshotLimitAfterDelay(player, 2.0f);
-        EnforceHealthshotLimitAfterDelay(player, 4.0f);
-        EnforceHealthshotLimitAfterDelay(player, 6.0f);
-        EnforceHealthshotLimitAfterDelay(player, 8.0f);
-        EnforceHealthshotLimitAfterDelay(player, 10.0f);
-        EnforceHealthshotLimitAfterDelay(player, 15.0f);
-    }
-
-    private void EnforceHealthshotLimitAfterDelay(CCSPlayerController player, float delay)
-    {
-        AddTimer(delay, () =>
+        foreach (var delay in new[] { 0.1f, 0.5f, 1f, 2f, 4f, 6f, 8f, 10f, 15f })
         {
-            if (!player.IsValid || !player.PawnIsAlive)
-                return;
-
-            var pawn = player.PlayerPawn.Value;
-            if (pawn != null && pawn.IsValid)
-                EnforceOneHealthshot(pawn);
-        });
+            AddTimer(delay, () =>
+            {
+                if (!player.IsValid || !player.PawnIsAlive)
+                    return;
+                var pawn = player.PlayerPawn.Value;
+                if (pawn != null && pawn.IsValid)
+                    EnforceOneHealthshot(pawn);
+            });
+        }
     }
 
-    private void PrintSelfUseHint(CCSPlayerController player)
-    {
-        SendLimitedHint(player, Settings.SelfUseMessage);
-    }
-
-    private void PrintMedKitHint(CCSPlayerController player)
-    {
+    private void PrintMedKitHint(CCSPlayerController player) =>
         SendLimitedHint(player, Settings.MedKitHintMessage);
-    }
 
     private void SendLimitedHint(CCSPlayerController player, string message)
     {
@@ -458,7 +372,6 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
 
         if (state.CooldownUntil > now)
             return;
-
         if (state.CooldownUntil != DateTime.MinValue)
             state = (0, DateTime.MinValue);
 
@@ -466,11 +379,11 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
         state.Count++;
         if (state.Count >= maxHintMessages)
             state.CooldownUntil = now + cooldown;
-
         _hintMessageLimits[steamId] = state;
     }
 
-    private static void SendMessage(CCSPlayerController player, string template, params (string Key, object Value)[] values)
+    private static void SendMessage(CCSPlayerController player, string template,
+        params (string Key, object Value)[] values)
     {
         var message = template;
         foreach (var (key, value) in values)
@@ -486,13 +399,11 @@ public sealed class MedKitPlugin : BasePlugin, IPluginConfig<MedKitConfig>
 
         player.PrintToChat(message);
     }
-
 }
-
 
 public sealed class MedKitConfig : BasePluginConfig
 {
-    public override int Version { get; set; } = 1;
+    public override int Version { get; set; } = 2;
 
     public int AntiSpamMaxAttempts { get; set; } = 5;
     public int AntiSpamWindowSeconds { get; set; } = 3;
@@ -500,20 +411,17 @@ public sealed class MedKitConfig : BasePluginConfig
 
     public bool ParticleEnabled { get; set; } = true;
     public string ParticleEffect { get; set; } = "particles/lightfountain/wonderinglights.vpcf";
-    public float ParticleDurationSeconds { get; set; } = 2.5f;
-    public float ParticleFadeOutSeconds { get; set; } = 1.5f;
+    public float AuraDurationSeconds { get; set; } = 5.0f;
+    public float AuraRadiusUnits { get; set; } = 40.0f;
+    public int PlayerHealPerSecond { get; set; } = 6;
+    public int OwnerHealPerSecond { get; set; } = 3;
     public float ParticleHeightOffset { get; set; } = 8.0f;
 
     // Color tags: {WHITE}, {RED}, {GREEN}, {YELLOW}, {PURPLE}, {GREY}.
-    // Placeholders: {HEAL_AMOUNT}, {OLD_HP}, {NEW_HP}, {COOLDOWN}.
     public string NoPermissionMessage { get; set; } = "{RED}[MedKit] {WHITE}У тебя нет доступа к этой команде.";
     public string AliveOnlyMessage { get; set; } = "{RED}[MedKit] {WHITE}Использовать команду можно только после возрождения.";
-    public string GiveFailedMessage { get; set; } = "{RED}[MedKit] {WHITE}Не удалось выдать аптечку.";
-    public string ReturnFailedMessage { get; set; } = "{RED}[MedKit] {WHITE}Не удалось вернуть шприц.";
-    public string SelfUseMessage { get; set; } = "{WHITE}[{PURPLE}MedKit{WHITE}] {RED}Нельзя {WHITE}использовать шприц на себе, лечи {GREEN}тиммейта{WHITE}.";
-    public string MedKitHintMessage { get; set; } = "{WHITE}[{PURPLE}Med-kit {WHITE}- {YELLOW}Friend {WHITE}| {GREY}Используй его на тиммейта, чтобы пополнить его {GREEN}HP 100{WHITE}.";
-    public string AlreadyFullHealthMessage { get; set; } = "{YELLOW}[MedKit] {WHITE}У тиммейта уже {GREEN}100 HP{WHITE}, лечить не нужно.";
-    public string AntiSpamMessage { get; set; } = "{WHITE}[{PURPLE}MedKit{WHITE}] {RED}Антиспам! {WHITE}Лечение заблокировано на {YELLOW}{COOLDOWN} секунд{WHITE}.";
-    public string HealerSuccessMessage { get; set; } = "{WHITE}[{PURPLE}MedKit{WHITE}] {WHITE}Ты восстановил тиммейту {YELLOW}{HEAL_AMOUNT} HP {GREY}({YELLOW}{OLD_HP}{GREY} -> {GREEN}{NEW_HP} HP{GREY}).";
-    public string TargetSuccessMessage { get; set; } = "{WHITE}[{PURPLE}MedKit{WHITE}] {WHITE}Тебе восстановили {YELLOW}{HEAL_AMOUNT} HP {GREY}(теперь {GREEN}{NEW_HP} HP{GREY}).";
+    public string GiveFailedMessage { get; set; } = "{RED}[MedKit] {WHITE}Не удалось выдать шприц.";
+    public string AntiSpamMessage { get; set; } = "{WHITE}[{PURPLE}MedKit{WHITE}] {RED}Антиспам! {WHITE}Использование заблокировано на {YELLOW}{COOLDOWN} секунд{WHITE}.";
+    public string SelfUseMessage { get; set; } = "{WHITE}[{PURPLE}MedKit{WHITE}] {GREEN}Шприц активировал лечебную ауру!";
+    public string MedKitHintMessage { get; set; } = "{WHITE}[{PURPLE}MedKit{WHITE}] {WHITE}Используй шприц, чтобы создать лечебную ауру вокруг себя.";
 }
