@@ -36,7 +36,7 @@ public sealed class MedKitPlugin : BasePlugin
             _killStreaks.Remove(victim.SteamID);
 
         var attacker = gameEvent.Attacker;
-        if (attacker == null || !attacker.IsValid || !attacker.PawnIsAlive ||
+        if (attacker == null || !attacker.IsValid ||
             (victim != null && victim.IsValid && attacker.SteamID == victim.SteamID))
             return HookResult.Continue;
 
@@ -104,11 +104,16 @@ public sealed class MedKitPlugin : BasePlugin
 
     private HookResult OnWeaponFire(EventWeaponFire gameEvent, GameEventInfo info)
     {
+        var firedWeapon = gameEvent.Weapon;
+        if (string.IsNullOrWhiteSpace(firedWeapon) ||
+            !firedWeapon.Contains("taser", StringComparison.OrdinalIgnoreCase))
+            return HookResult.Continue;
+
         var player = gameEvent.Userid;
         if (player == null || !player.IsValid)
             return HookResult.Continue;
 
-        // Remove the Zeus just after the shot has been processed.
+        // Remove the Zeus just after its shot has been processed.
         AddTimer(0.05f, () =>
         {
             if (!player.IsValid)
