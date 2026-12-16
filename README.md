@@ -1,52 +1,23 @@
-# MedKit
+# MedKit 2.0.0
 
-CounterStrikeSharp plugin for CS2.
+CounterStrikeSharp plugin for CS2 Deathmatch.
 
-## Healing aura (1.0.0)
+## Mechanics
 
-Using the standard `weapon_healthshot` no longer heals the user through the game's native self-heal. Instead, it consumes the shot and activates a green healing aura around the player.
+- Every 3 consecutive player kills grants one MedKit healthshot and one Zeus.
+- Rewards repeat at kill-streak milestones 3, 6, 9, 12, etc.
+- A death resets the player's kill streak.
+- A MedKit is consumed on use and restores up to 40 HP.
+- If the player has a Zeus in their inventory when using the MedKit, it restores up to 70 HP instead.
+- Health is always capped at 100 HP; the actual amount restored can be lower when the player is close to full health.
+- Zeus is a one-shot item and is removed after it fires.
+- A second Zeus is not added while the player already has one in their inventory.
 
-- Aura lifetime: 5 seconds.
-- Aura radius: approximately 1 metre (40 Source units by default).
-- Other players inside the aura, regardless of team: +6 HP per second.
-- Aura owner: +3 HP per second.
-- Healing is applied once per second for five pulses.
-- Health is capped at 100 HP.
-- The aura follows the owner while active.
-- The particle effect is a built-in CS2 resource and can be changed in the plugin config.
-- The `!medkit` test command remains restricted to `@css/root`.
-
-The old aimed-target teammate healing flow has been replaced by the area aura. Blocked attempts caused by the anti-spam cooldown restore the healthshot after a delay.
-
-## Configuration
-
-CounterStrikeSharp creates the config at:
-
-```
-addons/counterstrikesharp/configs/plugins/MedKit/MedKit.json
-```
-
-Important settings:
-
-| Setting | Default | Description |
-|---|---:|---|
-| `ParticleEnabled` | `true` | Enable or disable the aura particle |
-| `ParticleEffect` | `particles/lightfountain/wonderinglights.vpcf` | Built-in CS2 particle resource |
-| `AuraDurationSeconds` | `5.0` | Particle lifetime |
-| `AuraRadiusUnits` | `40.0` | Healing radius in Source units (about 1 metre) |
-| `PlayerHealPerSecond` | `6` | HP given to every other player inside the aura |
-| `OwnerHealPerSecond` | `3` | HP given to the aura owner |
-| `ParticleHeightOffset` | `8.0` | Vertical particle offset |
-
-Anti-spam settings:
-
-- `AntiSpamMaxAttempts`: activations within the configured window before cooldown (default: 5).
-- `AntiSpamWindowSeconds`: counting window (default: 3).
-- `AntiSpamCooldownSeconds`: cooldown duration (default: 10).
+The plugin no longer contains the old healing aura, particle effects, anti-spam counters, or the admin test command.
 
 ## Build
 
-Requires the .NET SDK compatible with the project's target framework and CounterStrikeSharp.API 1.0.380.
+Requires .NET 10 SDK and CounterStrikeSharp.API 1.0.380.
 
 ```bash
 dotnet restore
@@ -55,6 +26,15 @@ dotnet build -c Release
 
 Output assembly: `MedKit.dll`.
 
-## Validation
+## Install
 
-The source has been updated in the repository. It still needs a successful CI/build check and an in-game CS2 server test. In particular, verify the particle resource is visible and that the one-metre radius feels correct on the server; adjust `AuraRadiusUnits` if needed.
+Copy `MedKit.dll` into the CounterStrikeSharp plugins directory and restart/reload the plugin. Back up the current DLL before replacing it on a live server.
+
+## Testing checklist
+
+1. Get 3 kills without dying: receive a healthshot and Zeus.
+2. Get 3 more kills without dying: receive another healthshot; receive another Zeus only if the previous one is no longer in inventory.
+3. Use a healthshot without a Zeus: restore at most 40 HP.
+4. Use a healthshot while carrying a Zeus: restore at most 70 HP.
+5. Fire the Zeus once: it should be removed.
+6. Die before reaching the next 3-kill milestone: streak resets.
