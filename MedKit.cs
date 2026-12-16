@@ -61,12 +61,12 @@ public sealed class MedKitPlugin : BasePlugin
         var zeusGiven = !alreadyHasZeus && player.GiveNamedItem(ZeusWeapon) != nint.Zero;
 
         if (medKitGiven)
-            player.PrintToChat($"{ChatColors.Green}[MedKit] {ChatColors.White}Тройное убийство! Тебе выдан шприц.");
+            player.PrintToChat($"{ChatColors.Red}[MedKit] {ChatColors.Yellow}Тройное убийство! Тебе выдан шприц.");
 
         if (zeusGiven)
-            player.PrintToChat($"{ChatColors.Green}[MedKit] {ChatColors.White}Также выдан Zeus — один выстрел.");
+            player.PrintToChat($"{ChatColors.Red}[MedKit] {ChatColors.Yellow}Также выдан Zeus — один выстрел.");
         else if (alreadyHasZeus)
-            player.PrintToChat($"{ChatColors.Green}[MedKit] {ChatColors.White}Zeus уже есть в инвентаре, второй не выдан.");
+            player.PrintToChat($"{ChatColors.Red}[MedKit] {ChatColors.Yellow}Zeus уже есть в инвентаре, второй не выдан.");
 
         Logger.LogInformation(
             "MedKit: {Player} reached kill streak {Streak}. MedKit={MedKitGiven}, Zeus={ZeusGiven}, HasZeus={AlreadyHasZeus}",
@@ -99,7 +99,7 @@ public sealed class MedKitPlugin : BasePlugin
         }
 
         player.PrintToChat(
-            $"{ChatColors.Green}[MedKit] {ChatColors.White}Шприц использован: +{restored} HP. Здоровье: {newHealth}/{MaxHealth}.");
+            $"{ChatColors.Red}[MedKit] {ChatColors.Yellow}Шприц использован: {ChatColors.Green}+{restored} HP{ChatColors.Yellow}. Здоровье: {newHealth}/{MaxHealth}.");
     }
 
     private HookResult OnWeaponFire(EventWeaponFire gameEvent, GameEventInfo info)
